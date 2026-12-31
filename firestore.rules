@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuth() { return request.auth != null; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function hasProfile() { return isAuth() && exists(userPath(request.auth.uid)); }
+    function role() {
+      return hasProfile() ? get(userPath(request.auth.uid)).data.get('role', 'Consulta') : 'Consulta';
+    }
+    function isOwner() { return role() == 'Propietario'; }
+    function isAdmin() { return role() in ['Propietario', 'Administrador']; }
+    function canWrite() { return role() in ['Propietario', 'Administrador', 'Operador']; }
+    function configExists() { return exists(/databases/$(database)/documents/config/main); }
+
+    match /users/{uid} {
+      allow read: if isAuth();
+      allow create: if isAuth() && (
+        (request.auth.uid == uid && !configExists() && request.resource.data.role == 'Propietario') ||
+        (request.auth.uid == uid && request.resource.data.role == 'Consulta') ||
+        (isAdmin() && request.resource.data.role in ['Administrador','Operador','Consulta'])
+      );
+      allow update: if isAuth() && (
+        (request.auth.uid == uid && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role','scopeWh'])) ||
+        (isAdmin() && request.auth.uid != uid)
+      );
+      allow delete: if isAdmin() && request.auth.uid != uid;
+    }
+    match /config/{docId} {
+      allow read: if isAuth();
+      allow write: if canWrite();
+    }
+    match /log/{docId} {
+      allow read: if isAuth();
+      allow create: if canWrite();
+      allow update, delete: if isAdmin();
+    }
+    match /{col}/{docId} {
+      allow read: if isAuth() && col in ['gps','sims','veh','tech','companies','invoices','ship'];
+      allow create, update: if canWrite() && col in ['gps','sims','veh','tech','companies','invoices','ship'];
+      allow delete: if isAdmin() && col in ['gps','sims','veh','tech','companies','invoices','ship'];
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
